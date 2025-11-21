@@ -1,9 +1,10 @@
-import React from 'react';
-import {View, StyleSheet, TouchableOpacity, Linking} from 'react-native';
+import React, {useCallback, useMemo} from 'react';
+import {View, StyleSheet, TouchableOpacity, Linking, Alert} from 'react-native';
 import {Card, Text, IconButton, Chip, useTheme} from 'react-native-paper';
 import {NewsArticle} from '../types/news';
 import {useAppDispatch, useAppSelector} from '../store';
 import {toggleBookmark} from '../store/newsSlice';
+import {formatRelativeDate} from '../utils/dateUtils';
 
 interface NewsCardProps {
   article: NewsArticle;
@@ -15,34 +16,35 @@ export const NewsCard: React.FC<NewsCardProps> = ({article, onPress}) => {
   const dispatch = useAppDispatch();
   const bookmarks = useAppSelector(state => state.news.bookmarks);
 
-  const isBookmarked = bookmarks.some(b => b.id === article.id);
+  const isBookmarked = useMemo(
+    () => bookmarks.some(b => b.id === article.id),
+    [bookmarks, article.id],
+  );
 
-  const handleBookmark = () => {
+  const formattedDate = useMemo(
+    () => formatRelativeDate(article.publishDate),
+    [article.publishDate],
+  );
+
+  const handleBookmark = useCallback(() => {
     dispatch(toggleBookmark(article));
-  };
+  }, [dispatch, article]);
 
-  const handleOpenLink = () => {
+  const handleOpenLink = useCallback(async () => {
     if (article.link) {
-      Linking.openURL(article.link);
+      try {
+        const canOpen = await Linking.canOpenURL(article.link);
+        if (canOpen) {
+          await Linking.openURL(article.link);
+        } else {
+          Alert.alert('오류', '링크를 열 수 없습니다.');
+        }
+      } catch (error) {
+        console.error('[NewsCard] Failed to open link:', error);
+        Alert.alert('오류', '링크를 여는 중 오류가 발생했습니다.');
+      }
     }
-  };
-
-  const formatDate = (dateString?: string) => {
-    if (!dateString) return '';
-    try {
-      const date = new Date(dateString);
-      const now = new Date();
-      const diff = now.getTime() - date.getTime();
-      const hours = Math.floor(diff / (1000 * 60 * 60));
-
-      if (hours < 1) return '방금 전';
-      if (hours < 24) return `${hours}시간 전`;
-      if (hours < 48) return '어제';
-      return date.toLocaleDateString('ko-KR');
-    } catch {
-      return '';
-    }
-  };
+  }, [article.link]);
 
   return (
     <Card
@@ -95,7 +97,7 @@ export const NewsCard: React.FC<NewsCardProps> = ({article, onPress}) => {
                   {' • '}
                 </Text>
                 <Text variant="bodySmall" style={styles.dateText}>
-                  {formatDate(article.publishDate)}
+                  {formattedDate}
                 </Text>
               </>
             )}

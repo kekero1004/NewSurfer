@@ -1,6 +1,34 @@
-import axios from 'axios';
+import axios, {AxiosError} from 'axios';
 import {NewsArticle, NewsSearchParams, NewsSource} from '../types/news';
 import {getApiConfig} from '../utils/storage';
+import {generateArticleId} from '../utils/idUtils';
+
+/**
+ * HTML 엔티티 디코딩
+ */
+const decodeHtmlEntities = (text: string): string => {
+  return text
+    .replace(/<b>/g, '')
+    .replace(/<\/b>/g, '')
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&apos;/g, "'")
+    .replace(/<[^>]*>/g, '')
+    .trim();
+};
+
+/**
+ * 네이버 뉴스 API Item 타입
+ */
+interface NaverNewsItem {
+  title: string;
+  link: string;
+  originallink?: string;
+  description?: string;
+  pubDate: string;
+}
 
 /**
  * 네이버 뉴스 API 스크래핑
@@ -21,7 +49,7 @@ export const scrapeNaverNews = async (
     const response = await axios.get(url, {
       params: {
         query: keyword,
-        display: limit,
+        display: Math.min(limit, 100), // 네이버 API 최대 100개
         start: 1,
         sort: 'date',
       },
@@ -29,38 +57,37 @@ export const scrapeNaverNews = async (
         'X-Naver-Client-Id': apiConfig.naverClientId,
         'X-Naver-Client-Secret': apiConfig.naverClientSecret,
       },
-      timeout: 10000,
+      timeout: 15000, // 15초로 증가
     });
 
-    const items = response.data.items || [];
+    const items: NaverNewsItem[] = response.data.items || [];
 
-    return items.map((item: any, index: number) => ({
-      id: `naver-${keyword}-${index}-${Date.now()}`,
+    return items.map((item, index) => ({
+      id: generateArticleId('naver', keyword, index),
       keyword,
-      title: item.title
-        .replace(/<b>/g, '')
-        .replace(/<\/b>/g, '')
-        .replace(/&quot;/g, '"')
-        .replace(/&amp;/g, '&')
-        .trim(),
-      link: item.link || item.originallink || '',
+      title: decodeHtmlEntities(item.title),
+      link: item.originallink || item.link || '',
       source: 'Naver News',
       category: '일반',
-      description: item.description
-        ?.replace(/<b>/g, '')
-        .replace(/<\/b>/g, '')
-        .replace(/&quot;/g, '"')
-        .replace(/&amp;/g, '&')
-        .trim(),
+      description: item.description ? decodeHtmlEntities(item.description) : undefined,
       publishDate: item.pubDate,
       image: '',
       isBookmarked: false,
     }));
-  } catch (error: any) {
-    console.error('[scrapeNaverNews] Error:', error.message);
+  } catch (error) {
+    const axiosError = error as AxiosError;
+    console.error('[scrapeNaverNews] Error:', axiosError.message);
 
-    if (error.response?.status === 401) {
-      throw new Error('네이버 API 인증 실패. API 키를 확인하세요.');
+    if (axiosError.response?.status === 401) {
+      throw new Error('네이버 API 인증 실패. 설정에서 API 키를 확인하세요.');
+    }
+
+    if (axiosError.response?.status === 429) {
+      throw new Error('네이버 API 요청 한도 초과. 잠시 후 다시 시도하세요.');
+    }
+
+    if (axiosError.code === 'ECONNABORTED') {
+      console.warn('[Naver API] Timeout - returning empty results');
     }
 
     return [];
@@ -79,17 +106,17 @@ export const scrapeGoogleNews = async (
     const rssUrl = `https://news.google.com/rss/search?q=${encodedKeyword}&hl=ko&gl=KR&ceid=KR:ko`;
 
     const response = await axios.get(rssUrl, {
-      timeout: 10000,
+      timeout: 15000, // 15초로 증가
       headers: {
         'User-Agent': 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36',
       },
     });
 
     // RSS XML 파싱 (간단한 정규식 사용)
-    const xmlData = response.data;
+    const xmlData: string = response.data;
     const itemRegex = /<item>([\s\S]*?)<\/item>/g;
-    const items = [];
-    let match;
+    const items: string[] = [];
+    let match: RegExpExecArray | null;
 
     while ((match = itemRegex.exec(xmlData)) !== null) {
       items.push(match[1]);
@@ -107,11 +134,11 @@ export const scrapeGoogleNews = async (
 
       if (titleMatch && linkMatch) {
         articles.push({
-          id: `google-${keyword}-${i}-${Date.now()}`,
+          id: generateArticleId('google', keyword, i),
           keyword,
-          title: titleMatch[1].trim(),
+          title: decodeHtmlEntities(titleMatch[1]),
           link: linkMatch[1].trim(),
-          source: sourceMatch ? sourceMatch[1].trim() : 'Google News',
+          source: sourceMatch ? decodeHtmlEntities(sourceMatch[1]) : 'Google News',
           category: '일반',
           publishDate: pubDateMatch ? pubDateMatch[1] : undefined,
           image: '',
@@ -121,8 +148,14 @@ export const scrapeGoogleNews = async (
     }
 
     return articles;
-  } catch (error: any) {
-    console.error('[scrapeGoogleNews] Error:', error.message);
+  } catch (error) {
+    const axiosError = error as AxiosError;
+    console.error('[scrapeGoogleNews] Error:', axiosError.message);
+
+    if (axiosError.code === 'ECONNABORTED') {
+      console.warn('[Google News] Timeout - returning empty results');
+    }
+
     return [];
   }
 };
@@ -141,22 +174,21 @@ export const scrapeDaumNews = async (
         w: 'news',
         q: keyword,
       },
-      timeout: 10000,
+      timeout: 15000, // 15초로 증가
       headers: {
         'User-Agent': 'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36',
       },
     });
 
-    const html = response.data;
+    const html: string = response.data;
 
     // 간단한 HTML 파싱 (정규식 사용)
-    // 실제 프로덕션에서는 cheerio 같은 라이브러리 사용 권장
     const titleRegex = /<a[^>]*class="tit-g clamp-g"[^>]*>(.*?)<\/a>/g;
     const linkRegex = /<a[^>]*class="tit-g clamp-g"[^>]*href="([^"]*)">/g;
 
     const articles: NewsArticle[] = [];
-    let titleMatch;
-    let linkMatch;
+    let titleMatch: RegExpExecArray | null;
+    let linkMatch: RegExpExecArray | null;
     let index = 0;
 
     while (
@@ -165,13 +197,9 @@ export const scrapeDaumNews = async (
       index < limit
     ) {
       articles.push({
-        id: `daum-${keyword}-${index}-${Date.now()}`,
+        id: generateArticleId('daum', keyword, index),
         keyword,
-        title: titleMatch[1]
-          .replace(/<[^>]*>/g, '')
-          .replace(/&quot;/g, '"')
-          .replace(/&amp;/g, '&')
-          .trim(),
+        title: decodeHtmlEntities(titleMatch[1]),
         link: linkMatch[1].trim(),
         source: 'Daum',
         category: '일반',
@@ -182,8 +210,14 @@ export const scrapeDaumNews = async (
     }
 
     return articles;
-  } catch (error: any) {
-    console.error('[scrapeDaumNews] Error:', error.message);
+  } catch (error) {
+    const axiosError = error as AxiosError;
+    console.error('[scrapeDaumNews] Error:', axiosError.message);
+
+    if (axiosError.code === 'ECONNABORTED') {
+      console.warn('[Daum News] Timeout - returning empty results');
+    }
+
     return [];
   }
 };

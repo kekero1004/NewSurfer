@@ -1,10 +1,10 @@
-import React, {useState, useEffect} from 'react';
+import React, {useState, useEffect, useCallback, useMemo, useRef} from 'react';
 import {
   View,
   StyleSheet,
   FlatList,
   RefreshControl,
-  ScrollView,
+  ListRenderItem,
 } from 'react-native';
 import {
   FAB,
@@ -18,9 +18,10 @@ import {SearchBar} from '../components/SearchBar';
 import {NewsCard} from '../components/NewsCard';
 import {NewsListItem} from '../components/NewsListItem';
 import {useAppDispatch, useAppSelector} from '../store';
-import {fetchNews, setViewMode, clearArticles} from '../store/newsSlice';
-import {NewsSource} from '../types/news';
+import {fetchNews, setViewMode, clearArticles, loadBookmarks} from '../store/newsSlice';
+import {NewsSource, NewsArticle, NewsViewMode} from '../types/news';
 import {MainTabScreenProps} from '../types/navigation';
+import {getSelectedSources, setSelectedSources as saveSelectedSources} from '../utils/storage';
 
 type HomeScreenProps = MainTabScreenProps<'Home'>;
 
@@ -38,46 +39,108 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({navigation}) => {
     'daum',
   ]);
   const [refreshing, setRefreshing] = useState(false);
+  const currentKeywordsRef = useRef<string[]>([]);
 
-  const handleSearch = async (keywords: string[]) => {
-    if (keywords.length === 0) {
-      dispatch(clearArticles());
+  // 선택된 소스 및 북마크 로드
+  useEffect(() => {
+    const loadInitialData = async () => {
+      try {
+        const sources = await getSelectedSources();
+        setSelectedSources(sources);
+        dispatch(loadBookmarks());
+      } catch (error) {
+        console.error('[HomeScreen] Failed to load initial data:', error);
+      }
+    };
+    loadInitialData();
+  }, [dispatch]);
+
+  // 소스 변경시 저장
+  useEffect(() => {
+    const saveSources = async () => {
+      try {
+        await saveSelectedSources(selectedSources);
+      } catch (error) {
+        console.error('[HomeScreen] Failed to save sources:', error);
+      }
+    };
+    saveSources();
+  }, [selectedSources]);
+
+  const handleSearch = useCallback(
+    async (keywords: string[]) => {
+      if (keywords.length === 0) {
+        dispatch(clearArticles());
+        currentKeywordsRef.current = [];
+        return;
+      }
+
+      currentKeywordsRef.current = keywords;
+      await dispatch(
+        fetchNews({
+          keywords,
+          sources: selectedSources,
+          limit: 40,
+          days: 7,
+        }),
+      );
+    },
+    [dispatch, selectedSources],
+  );
+
+  const handleRefresh = useCallback(async () => {
+    if (currentKeywordsRef.current.length === 0) {
+      setRefreshing(false);
       return;
     }
 
-    await dispatch(
-      fetchNews({
-        keywords,
-        sources: selectedSources,
-        limit: 40,
-        days: 7,
-      }),
-    );
-  };
-
-  const handleRefresh = async () => {
     setRefreshing(true);
-    // Implement refresh logic
-    setRefreshing(false);
-  };
-
-  const handleClear = () => {
-    dispatch(clearArticles());
-  };
-
-  const renderNewsItem = ({item}: {item: any}) => {
-    if (viewMode === 'card') {
-      return <NewsCard article={item} />;
-    } else {
-      return <NewsListItem article={item} />;
+    try {
+      await dispatch(
+        fetchNews({
+          keywords: currentKeywordsRef.current,
+          sources: selectedSources,
+          limit: 40,
+          days: 7,
+        }),
+      ).unwrap();
+    } catch (error) {
+      console.error('[HomeScreen] Refresh failed:', error);
+    } finally {
+      setRefreshing(false);
     }
-  };
+  }, [dispatch, selectedSources]);
 
-  const renderEmptyComponent = () => {
+  const handleClear = useCallback(() => {
+    dispatch(clearArticles());
+    currentKeywordsRef.current = [];
+  }, [dispatch]);
+
+  const handleViewModeChange = useCallback(
+    (value: string) => {
+      dispatch(setViewMode(value as NewsViewMode));
+    },
+    [dispatch],
+  );
+
+  const renderNewsItem: ListRenderItem<NewsArticle> = useCallback(
+    ({item}) => {
+      if (viewMode === 'card') {
+        return <NewsCard article={item} />;
+      } else {
+        return <NewsListItem article={item} />;
+      }
+    },
+    [viewMode],
+  );
+
+  const keyExtractor = useCallback((item: NewsArticle) => item.id, []);
+
+  const renderEmptyComponent = useCallback(() => {
     if (loading) {
       return (
         <View style={styles.centerContainer}>
-          <ActivityIndicator size="large" />
+          <ActivityIndicator size="large" animating />
           <Text variant="bodyLarge" style={styles.loadingText}>
             뉴스를 검색하는 중...
           </Text>
@@ -90,6 +153,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({navigation}) => {
         <View style={styles.centerContainer}>
           <Text variant="bodyLarge" style={styles.errorText}>
             ⚠️ {error}
+          </Text>
+          <Text variant="bodySmall" style={styles.errorHint}>
+            설정에서 API 키를 확인하거나{'\n'}잠시 후 다시 시도해주세요
           </Text>
         </View>
       );
@@ -108,14 +174,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({navigation}) => {
             • 네이버, 구글, 다음에서 검색합니다
           </Text>
           <Text variant="bodySmall" style={styles.emptyHint}>
-            • 여러 키워드를 추가할 수 있습니다
+            • 여러 키워드를 추가할 수 있습니다 (최대 10개)
+          </Text>
+          <Text variant="bodySmall" style={styles.emptyHint}>
+            • 각 키워드당 최대 40개 기사를 가져옵니다
           </Text>
         </View>
       );
     }
 
     return null;
-  };
+  }, [loading, error, articles.length]);
 
   return (
     <View style={[styles.container, {backgroundColor: theme.colors.background}]}>
@@ -125,7 +194,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({navigation}) => {
         <View style={styles.controls}>
           <SegmentedButtons
             value={viewMode}
-            onValueChange={value => dispatch(setViewMode(value as any))}
+            onValueChange={handleViewModeChange}
             buttons={[
               {
                 value: 'card',
@@ -154,16 +223,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({navigation}) => {
       <FlatList
         data={filteredArticles}
         renderItem={renderNewsItem}
-        keyExtractor={item => item.id}
+        keyExtractor={keyExtractor}
         ListEmptyComponent={renderEmptyComponent}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            colors={[theme.colors.primary]}
+          />
         }
         contentContainerStyle={
           filteredArticles.length === 0
             ? styles.emptyListContent
             : styles.listContent
         }
+        initialNumToRender={10}
+        maxToRenderPerBatch={10}
+        windowSize={5}
+        removeClippedSubviews={true}
       />
 
       <FAB
@@ -215,6 +292,12 @@ const styles = StyleSheet.create({
   errorText: {
     color: '#d32f2f',
     textAlign: 'center',
+    marginBottom: 8,
+  },
+  errorHint: {
+    color: '#999',
+    textAlign: 'center',
+    lineHeight: 18,
   },
   emptyTitle: {
     marginBottom: 12,

@@ -6,7 +6,7 @@ import {
   NewsConfig,
   CONFIG_KEYS,
 } from '../types/config';
-import {NewsArticle} from '../types/news';
+import {NewsArticle, NewsSource} from '../types/news';
 
 /**
  * 기본 설정값
@@ -178,4 +178,18 @@ export const addSearchHistory = async (keyword: string): Promise<void> => {
 
 export const clearSearchHistory = async (): Promise<void> => {
   await setData(CONFIG_KEYS.SEARCH_HISTORY, []);
+};
+
+// 선택된 뉴스 소스
+const SELECTED_SOURCES_KEY = 'selected_news_sources';
+const DEFAULT_SOURCES: NewsSource[] = ['naver', 'google', 'daum'];
+
+export const getSelectedSources = async (): Promise<NewsSource[]> => {
+  return getData(SELECTED_SOURCES_KEY, DEFAULT_SOURCES);
+};
+
+export const setSelectedSources = async (
+  sources: NewsSource[],
+): Promise<void> => {
+  return setData(SELECTED_SOURCES_KEY, sources);
 };
